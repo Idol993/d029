@@ -69,8 +69,8 @@ class CanaryRunResult:
     release_id: str
     overall_status: CanaryStageStatus
     total_stages: int
-    completed_stages: int
-    failed_stages: int
+    completed_stages: int = 0
+    failed_stages: int = 0
     rollback_triggered: bool = False
     rollback_stage: Optional[int] = None
     rollback_reason: Optional[str] = None

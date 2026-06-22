@@ -207,10 +207,12 @@ class ReleasePipelineOrchestrator:
         if status in ("CREATED", "SUBMITTED"):
             return "SUBMITTED"
         if status in ("PRE_CHECK_RUNNING", "PRE_CHECK_PASSED", "PRE_CHECK_FAILED"):
-            return "PRE_CHECK" if status != "PRE_CHECK_FAILED" else "PRE_CHECK"
-        if status in ("APPROVAL_PENDING", "APPROVAL_IN_PROGRESS", "APPROVAL_PASSED",
+            return "PRE_CHECK"
+        if status in ("APPROVAL_PENDING", "APPROVAL_IN_PROGRESS",
                       "APPROVAL_REJECTED", "WAITING_APPROVAL"):
             return "APPROVAL"
+        if status in ("APPROVAL_PASSED",):
+            return "CANARY"
         if status in ("CANARY_RUNNING", "FULL_RELEASE", "CANARY_FAILED",
                       "ROLLBACK_TRIGGERED", "ROLLBACK_COMPLETED"):
             return "CANARY"
@@ -278,20 +280,16 @@ class ReleasePipelineOrchestrator:
             if not release:
                 return
             type_label = "紧急热修复" if release.release_type == "hotfix" else "常规迭代"
+            release_title = release.title
+            source_version = release.source_version
+            target_version = release.target_version
+            submitter_name = release.submitter_name
 
-        emoji = {
-            "RELEASE_COMPLETED": "✅",
-            "ROLLBACK_COMPLETED": "🔄",
-            "PRE_CHECK_FAILED": "🔴",
-            "APPROVAL_REJECTED": "❌",
-            "WAITING_APPROVAL": "⏳",
-        }.get(outcome, "⚠️")
-
-        title = f"{emoji}【发布结果】{outcome} - {type_label} {release.title}"
+        title = f"【发布结果】{outcome} - {type_label} {release_title}"
         lines = [
             f"**发布单号**: `{release_id}`",
-            f"**版本**: `{release.source_version}` → `{release.target_version}`",
-            f"**提交人**: {release.submitter_name}",
+            f"**版本**: `{source_version}` → `{target_version}`",
+            f"**提交人**: {submitter_name}",
             f"**最终结果**: {outcome}",
             "",
         ]

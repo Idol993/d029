@@ -188,6 +188,9 @@ python main.py approval status --release-id RELxxx
 # 执行完整发布流水线 (前置校验+审批启动+灰度发布)
 python main.py run-pipeline --release-id RELxxx
 
+# 快速模式: 灰度阶段不sleep等待，直接推进 (CLI验证/测试用)
+python main.py run-pipeline --release-id RELxxx --fast
+
 # 查看发布完整状态
 python main.py status --release-id RELxxx
 ```

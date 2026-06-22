@@ -75,21 +75,33 @@ class ComplianceAuditor:
 
     def _collect_audit_data(self, start: datetime, end: datetime) -> Dict[str, Any]:
         with get_db_session() as db:
-            releases = db.query(ReleaseRequest).filter(
-                ReleaseRequest.created_at >= start, ReleaseRequest.created_at <= end
-            ).all()
-            rollbacks = db.query(RollbackRecord).filter(
-                RollbackRecord.started_at >= start, RollbackRecord.started_at <= end,
-            ).all()
-            approvals = db.query(ApprovalRecord).filter(
-                ApprovalRecord.created_at >= start, ApprovalRecord.created_at <= end
-            ).all()
-            prechecks = db.query(PreCheckRecord).filter(
-                PreCheckRecord.created_at >= start, PreCheckRecord.created_at <= end
-            ).all()
-            audit_logs = db.query(AuditLog).filter(
-                AuditLog.created_at >= start, AuditLog.created_at <= end
-            ).all()
+            releases = [{"id": r.id, "status": r.status, "title": r.title,
+                         "release_type": r.release_type, "created_at": r.created_at}
+                        for r in db.query(ReleaseRequest).filter(
+                            ReleaseRequest.created_at >= start, ReleaseRequest.created_at <= end
+                        ).all()]
+            rollbacks = [{"id": r.id, "trigger_type": r.trigger_type, "trigger_metric": r.trigger_metric,
+                          "trigger_reason": r.trigger_reason, "duration_seconds": r.duration_seconds,
+                          "is_drill": r.is_drill, "started_at": r.started_at}
+                         for r in db.query(RollbackRecord).filter(
+                             RollbackRecord.started_at >= start, RollbackRecord.started_at <= end,
+                         ).all()]
+            approvals = [{"approver_role": a.approver_role, "status": a.status,
+                          "created_at": a.created_at}
+                         for a in db.query(ApprovalRecord).filter(
+                             ApprovalRecord.created_at >= start, ApprovalRecord.created_at <= end
+                         ).all()]
+            prechecks = [{"category": p.category, "check_name": p.check_name,
+                          "status": p.status, "severity": p.severity,
+                          "created_at": p.created_at}
+                         for p in db.query(PreCheckRecord).filter(
+                             PreCheckRecord.created_at >= start, PreCheckRecord.created_at <= end
+                         ).all()]
+            audit_logs = [{"action": a.action, "operator_id": a.operator_id,
+                           "created_at": a.created_at}
+                          for a in db.query(AuditLog).filter(
+                              AuditLog.created_at >= start, AuditLog.created_at <= end
+                          ).all()]
         return {
             "releases": releases,
             "rollbacks": rollbacks,
@@ -110,8 +122,8 @@ class ComplianceAuditor:
         has_data = bool(releases or rollbacks or approvals or prechecks or audit_logs)
 
         # GSP01 首营审核
-        first_review_pc = [p for p in prechecks if p.category == "gsp_compliance" and "首营" in p.check_name]
-        gsp01_pass = sum(1 for p in first_review_pc if p.status == "PASSED")
+        first_review_pc = [p for p in prechecks if p["category"] == "gsp_compliance" and "首营" in (p["check_name"] or "")]
+        gsp01_pass = sum(1 for p in first_review_pc if p["status"] == "PASSED")
         gsp01_rate = safe_div(gsp01_pass, max(1, len(first_review_pc)))
         results.append({
             **self.GSP_REQUIREMENTS[0],
@@ -121,10 +133,10 @@ class ComplianceAuditor:
         })
 
         # GSP02 效期管理
-        expiry_pc = [p for p in prechecks if p.category == "batch_expiry" and "拦截" in p.check_name]
-        gsp02_pass = sum(1 for p in expiry_pc if p.status == "PASSED")
+        expiry_pc = [p for p in prechecks if p["category"] == "batch_expiry" and "拦截" in (p["check_name"] or "")]
+        gsp02_pass = sum(1 for p in expiry_pc if p["status"] == "PASSED")
         gsp02_rate = safe_div(gsp02_pass, max(1, len(expiry_pc)))
-        exp_rb = [rb for rb in rollbacks if rb.trigger_metric in ("效期错误率", "过期药品误出库")]
+        exp_rb = [rb for rb in rollbacks if rb["trigger_metric"] in ("效期错误率", "过期药品误出库")]
         results.append({
             **self.GSP_REQUIREMENTS[1],
             "compliant": gsp02_rate >= 0.98 and len(exp_rb) == 0,
@@ -133,10 +145,10 @@ class ComplianceAuditor:
         })
 
         # GSP03 出入库复核
-        doc_pc = [p for p in prechecks if p.category == "gsp_compliance" and "单据完整性" in p.check_name]
-        gsp03_pass = sum(1 for p in doc_pc if p.status == "PASSED")
+        doc_pc = [p for p in prechecks if p["category"] == "gsp_compliance" and "单据完整性" in (p["check_name"] or "")]
+        gsp03_pass = sum(1 for p in doc_pc if p["status"] == "PASSED")
         gsp03_rate = safe_div(gsp03_pass, max(1, len(doc_pc)))
-        gsp_rb = [rb for rb in rollbacks if "GSP" in (rb.trigger_metric or "") or "单据" in (rb.trigger_reason or "")]
+        gsp_rb = [rb for rb in rollbacks if "GSP" in (rb["trigger_metric"] or "") or "单据" in (rb["trigger_reason"] or "")]
         results.append({
             **self.GSP_REQUIREMENTS[2],
             "compliant": gsp03_rate >= 0.95 and safe_div(len(gsp_rb), total_r) < 0.02,
@@ -145,7 +157,7 @@ class ComplianceAuditor:
         })
 
         # GSP04 质量追溯
-        trace_actions = [a for a in audit_logs if "TRACE" in a.action or "CANARY" in a.action or "ROLLBACK" in a.action]
+        trace_actions = [a for a in audit_logs if "TRACE" in a["action"] or "CANARY" in a["action"] or "ROLLBACK" in a["action"]]
         results.append({
             **self.GSP_REQUIREMENTS[3],
             "compliant": has_data and len(trace_actions) > 0,
@@ -154,7 +166,7 @@ class ComplianceAuditor:
         })
 
         # GSP05 不合格品
-        unq_pc = [p for p in prechecks if "不合格" in (p.check_name or "")]
+        unq_pc = [p for p in prechecks if "不合格" in (p["check_name"] or "")]
         results.append({
             **self.GSP_REQUIREMENTS[4],
             "compliant": True,
@@ -163,8 +175,8 @@ class ComplianceAuditor:
         })
 
         # FIN01 批次成本
-        cost_pc = [p for p in prechecks if p.category == "finance_integration" and "批次成本" in p.check_name]
-        fin01_pass = sum(1 for p in cost_pc if p.status == "PASSED")
+        cost_pc = [p for p in prechecks if p["category"] == "finance_integration" and "批次成本" in (p["check_name"] or "")]
+        fin01_pass = sum(1 for p in cost_pc if p["status"] == "PASSED")
         fin01_rate = safe_div(fin01_pass, max(1, len(cost_pc)))
         results.append({
             **self.FINANCE_REQUIREMENTS[0],
@@ -174,8 +186,8 @@ class ComplianceAuditor:
         })
 
         # FIN02 应收应付
-        ar_pc = [p for p in prechecks if "应收应付" in (p.check_name or "")]
-        fin02_pass = sum(1 for p in ar_pc if p.status in ("PASSED", "WARNING"))
+        ar_pc = [p for p in prechecks if "应收应付" in (p["check_name"] or "")]
+        fin02_pass = sum(1 for p in ar_pc if p["status"] in ("PASSED", "WARNING"))
         fin02_rate = safe_div(fin02_pass, max(1, len(ar_pc)))
         results.append({
             **self.FINANCE_REQUIREMENTS[1],
@@ -185,7 +197,7 @@ class ComplianceAuditor:
         })
 
         # FIN03 凭证推送
-        finance_rb = [rb for rb in rollbacks if "财务" in (rb.trigger_metric or "") or "凭证" in (rb.trigger_reason or "")]
+        finance_rb = [rb for rb in rollbacks if "财务" in (rb["trigger_metric"] or "") or "凭证" in (rb["trigger_reason"] or "")]
         fin03_rate = max(0.0, 1.0 - safe_div(len(finance_rb), total_r))
         results.append({
             **self.FINANCE_REQUIREMENTS[2],
@@ -195,10 +207,10 @@ class ComplianceAuditor:
         })
 
         # IT01 数据隔离
-        isolation_actions = [a for a in audit_logs if "approval" in (a.action or "").lower()]
+        isolation_actions = [a for a in audit_logs if "approval" in (a["action"] or "").lower()]
         approval_roles = set()
         for a in approvals:
-            approval_roles.add(a.approver_role)
+            approval_roles.add(a["approver_role"])
         results.append({
             **self.IT_REQUIREMENTS[0],
             "compliant": len(approval_roles) >= 3,
@@ -216,12 +228,12 @@ class ComplianceAuditor:
         })
 
         # IT03 熔断机制
-        circuit_rb = [rb for rb in rollbacks if rb.trigger_type == "circuit_breaker"]
+        circuit_rb = [rb for rb in rollbacks if rb["trigger_type"] == "circuit_breaker"]
         avg_rb_time = 0
         if rollbacks:
-            times = [rb.duration_seconds for rb in rollbacks if rb.duration_seconds]
+            times = [rb["duration_seconds"] for rb in rollbacks if rb["duration_seconds"]]
             avg_rb_time = sum(times) / len(times) if times else 0
-        it03_rate = min(1.0, safe_div(300, max(avg_rb_time, 1)))
+        it03_rate = 1.0 if not rollbacks else min(1.0, safe_div(300, max(avg_rb_time, 1)))
         results.append({
             **self.IT_REQUIREMENTS[2],
             "compliant": avg_rb_time < 300 or len(rollbacks) == 0,

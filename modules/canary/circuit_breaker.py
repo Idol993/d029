@@ -85,6 +85,7 @@ class CircuitBreaker:
                 raise ValueError(f"发布申请不存在: {release_id}")
 
             target_version = release.source_version
+            release_title = release.title
             rollback_id = generate_id("RB")
 
             affected_warehouses = self._determine_affected_warehouses(release, stage_index)
@@ -212,7 +213,7 @@ class CircuitBreaker:
                 created_at=now(),
             ))
 
-        self._notify_rollback_completed(impact_report, release, actual_success)
+        self._notify_rollback_completed(impact_report, release_title, actual_success)
 
         return impact_report
 
@@ -348,11 +349,10 @@ class CircuitBreaker:
         )
 
     def _notify_rollback_completed(
-        self, report: RollbackImpactReport, release: ReleaseRequest, success: bool
+        self, report: RollbackImpactReport, release_title: str, success: bool
     ):
         drill_tag = "[回滚演练] " if report.is_drill else ""
-        status_icon = "✅" if success else "⚠️"
-        title = f"{drill_tag}{status_icon}【回滚完成】{release.title} - {report.trigger_type}"
+        title = f"{drill_tag}【回滚完成】{release_title} - {report.trigger_type}"
 
         lines = [
             f"**发布单号**: `{report.release_id}`",
