@@ -1,0 +1,52 @@
+﻿python : [32m2026-06-22 06:49:23 | INFO     | db | db.py:288 | 初始化数据库表结构...[0
+m
+所在位置 行:1 字符: 18
++ cd e:\work\d029; python _validate.py 2>&1 | Out-File -Encoding utf8 _ ...
++                  ~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: ([32m2026-06-22...始化数据库表结构...[0m 
+   :String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+[32m2026-06-22 06:49:23 | INFO     | db | db.py:290 | 数据库表结构初始化完成[0m
+==================================================
+  医药ERP发布回滚平台 - 模块导入验证
+==================================================
+
+[1/7] 配置模块加载: OK
+      APP_NAME = 医药ERP发布回滚自动化平台
+      仓库分级: 6 类
+      审批矩阵: 常规4级 / Hotfix2级
+      灰度阶段: 3 级
+
+[2/7] 工具模块加载: OK
+      generate_id() = TEST2026062206492394BAA2...
+
+[3/7] 日志模块加载: OK
+      Logger name = test
+
+[4/7] 数据库模块加载: OK
+      SQLite数据库已自动创建于 data/
+
+[5/7] 通知模块加载: OK
+      企微: True | 钉钉: False | 邮件: True
+
+[6/7] 核心业务状态枚举加载: OK
+      前置校验状态: ['RUNNING', 'PASSED', 'FAILED', 'WARNING', 'SKIPPED', 'ERROR']
+      审批状态: ['PENDING', 'ASSIGNED', 'IN_PROGRESS', 'APPROVED', 'REJECTED', 'TIMEOUT', 'POST_APPROVED', 'SKIPPED']
+      灰度状态: ['PENDING', 'DEPLOYING', 'RUNNING', 'MONITORING'] ...
+
+[7/7] 审计与报表模块加载: OK
+      合规控制点: 11 个
+      演练场景: 4 个
+        - SCEN_EXPIRY_BREACH : 近效期批次误出库场景
+        - SCEN_INVENTORY_DIFF : WMS/ERP库存严重不符场景
+        - SCEN_GSP_FAILURE : GSP单据批量生成失败场景
+        - SCEN_MULTI_METRIC : 多指标联合异常场景
+
+==================================================
+Traceback (most recent call last):
+  File "E:\work\d029\_validate.py", line 69, in <module>
+    print("  \u2705 全部模块导入验证通过！")
+    ~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+UnicodeEncodeError: 'gbk' codec can't encode character '\u2705' in position 2: 
+illegal multibyte sequence
