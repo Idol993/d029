@@ -201,6 +201,20 @@ class ApprovalWorkflowEngine:
             if not rec:
                 raise ValueError(f"审批阶段不存在: {stage}")
 
+            if rec.status in (ApprovalStatus.APPROVED.value, ApprovalStatus.POST_APPROVED.value):
+                raise ValueError(f"审批阶段 [{rec.stage_name}] 已通过，无需重复操作")
+
+            if rec.status == ApprovalStatus.REJECTED.value:
+                raise ValueError(f"审批阶段 [{rec.stage_name}] 已被拒绝，无法继续操作")
+
+            if rec.status in (ApprovalStatus.PENDING.value,):
+                current_active = self._get_current_active_stage(ctx.release_id, ctx)
+                if current_active and current_active != stage:
+                    raise ValueError(
+                        f"当前不可审批 [{rec.stage_name}]，请先完成 "
+                        f"[{current_active}] 阶段的审批"
+                    )
+
             timestamp = now()
             if action == ApprovalAction.APPROVE:
                 rec.status = ApprovalStatus.APPROVED.value
@@ -218,7 +232,7 @@ class ApprovalWorkflowEngine:
                 rec.status = ApprovalStatus.POST_APPROVED.value
                 rec.approver_id = operator_id
                 rec.approver_name = operator_name
-                rec.comment = comment + "（事后补签）" if comment else "事后补签"
+                rec.comment = comment + "(事后补签)" if comment else "事后补签"
                 rec.approved_at = timestamp
             elif action == ApprovalAction.DELEGATE:
                 pass
@@ -253,6 +267,33 @@ class ApprovalWorkflowEngine:
 
         self._advance_to_next_group_if_needed(ctx)
         return self._build_result(ctx)
+
+    def _get_current_active_stage(self, release_id: str, ctx: ApprovalContext) -> Optional[str]:
+        parallel_groups = self.matrix.get_parallel_groups(ctx.release_type)
+        with get_db_session() as db:
+            records = (
+                db.query(ApprovalRecord)
+                .filter(ApprovalRecord.release_id == release_id)
+                .order_by(ApprovalRecord.stage_order)
+                .all()
+            )
+            if not records:
+                return None
+            for group in parallel_groups:
+                for idx in group:
+                    if idx < len(records):
+                        r = records[idx]
+                        if r.status in (ApprovalStatus.ASSIGNED.value, ApprovalStatus.IN_PROGRESS.value):
+                            return r.stage
+                all_approved = all(
+                    records[i].status in (ApprovalStatus.APPROVED.value, ApprovalStatus.POST_APPROVED.value)
+                    for i in group if i < len(records)
+                )
+                if not all_approved:
+                    if group and group[0] < len(records):
+                        return records[group[0]].stage
+                    return None
+            return None
 
     def _advance_to_next_group_if_needed(self, ctx: ApprovalContext):
         parallel_groups = self.matrix.get_parallel_groups(ctx.release_type)
@@ -296,6 +337,9 @@ class ApprovalWorkflowEngine:
                     for idx in next_group:
                         if idx < len(records):
                             r = records[idx]
+                            if r.status in (ApprovalStatus.APPROVED.value,
+                                            ApprovalStatus.POST_APPROVED.value):
+                                continue
                             r.status = ApprovalStatus.ASSIGNED.value
                             r.assigned_at = assigned_at
                             r.due_at = add_time(assigned_at, hours=r.timeout_hours)

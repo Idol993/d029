@@ -226,7 +226,11 @@ def approval_start(release_id, explicit_type):
 @click.option("--comment", default="", help="审批意见")
 def approval_approve(release_id, stage, user_id, user_name, comment):
     from modules.approval.orchestrator import approval_orchestrator
-    result = approval_orchestrator.approve(release_id, stage, user_id, user_name, comment)
+    try:
+        result = approval_orchestrator.approve(release_id, stage, user_id, user_name, comment)
+    except ValueError as e:
+        console.print(f"[bold red]✘ 审批失败: {e}[/bold red]")
+        return
     console.print(f"[green]✔ 审批通过: {stage} by {user_name}[/green]")
     _print_approval_status(result)
 
@@ -469,7 +473,7 @@ def drill_scenarios():
 @click.option("--drill-id", default=None, help="已有演练计划ID")
 def drill_run(scenario_id, operator, drill_id):
     from modules.audit.orchestrator import audit_orchestrator
-    console.print(f"[bold blue]🎯 启动回滚演练[/bold blue]")
+    console.print(f"[bold blue]启动回滚演练[/bold blue]")
     with console.status("[bold yellow]执行演练流程..."):
         result = audit_orchestrator.run_drill(scenario_id=scenario_id, operator=operator, drill_id=drill_id)
     status_color = "green" if result['status'] == "PASSED" else "red"
@@ -495,6 +499,73 @@ def drill_run(scenario_id, operator, drill_id):
                 f['item'], f.get('detail', '')[:150],
             )
         console.print(tbl)
+
+    rb = result.get("rollback_report")
+    if rb:
+        console.print()
+        console.print(Panel.fit(
+            f"回滚单号: [cyan]{rb.get('rollback_id', '-')}[/cyan]\n"
+            f"触发类型: {rb.get('trigger_type', '-')}\n"
+            f"触发指标: {rb.get('trigger_metric', '-')} = {rb.get('trigger_value', '-')}\n"
+            f"目标版本: [bold]{rb.get('target_version', '-')}[/bold]\n"
+            f"回滚耗时: {format_duration(rb.get('rollback_duration_seconds', 0))}",
+            title="回滚报告",
+            border_style="yellow"
+        ))
+
+        wh_list = rb.get("affected_warehouses", [])
+        if wh_list:
+            wt = Table(title="受影响仓库", box=box.ROUNDED, header_style="bold cyan")
+            wt.add_column("仓库ID", width=16)
+            wt.add_column("仓库名称", width=20)
+            wt.add_column("状态", width=12)
+            wt.add_column("影响", overflow="fold")
+            for w in wh_list:
+                wt.add_row(
+                    str(w.get("warehouse_id", "-")),
+                    str(w.get("warehouse_name", "-")),
+                    str(w.get("status", "-")),
+                    str(w.get("impact", ""))[:120],
+                )
+            console.print(wt)
+
+        gsp = rb.get("gsp_impact", {})
+        if gsp:
+            console.print(Panel.fit(
+                f"首营审核影响: {gsp.get('first_review_impact', '-')}\n"
+                f"效期管理影响: {gsp.get('expiry_impact', '-')}\n"
+                f"出入库复核影响: {gsp.get('document_impact', '-')}\n"
+                f"质量追溯影响: {gsp.get('traceability_impact', '-')}\n"
+                f"GSP合规风险: [bold red]{gsp.get('compliance_risk', '-')}[/bold red]",
+                title="GSP影响分析",
+                border_style="red"
+            ))
+
+        fin = rb.get("finance_impact", {})
+        if fin:
+            console.print(Panel.fit(
+                f"批次成本影响: {fin.get('batch_cost_impact', '-')}\n"
+                f"应收应付影响: {fin.get('ar_ap_impact', '-')}\n"
+                f"凭证推送影响: {fin.get('voucher_impact', '-')}\n"
+                f"财务风险: [bold red]{fin.get('finance_risk', '-')}[/bold red]",
+                title="财务影响分析",
+                border_style="yellow"
+            ))
+
+        steps = rb.get("corrective_actions") or rb.get("rollback_steps", [])
+        if steps:
+            st = Table(title="回滚步骤明细", box=box.ROUNDED, header_style="bold green")
+            st.add_column("序号", width=6, justify="right")
+            st.add_column("操作", width=40)
+            st.add_column("状态", width=10, justify="center")
+            for i, s in enumerate(steps, 1):
+                if isinstance(s, dict):
+                    st.add_row(str(i), str(s.get("action", s.get("description", "-"))),
+                               str(s.get("status", "-")))
+                else:
+                    st.add_row(str(i), str(s), "-")
+            console.print(st)
+
     return result
 
 

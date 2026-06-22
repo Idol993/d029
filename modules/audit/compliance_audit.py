@@ -121,124 +121,208 @@ class ComplianceAuditor:
         total_r = max(len(releases), 1)
         has_data = bool(releases or rollbacks or approvals or prechecks or audit_logs)
 
+        NO_RECORD_RATE = 1.0
+        NO_RECORD_COMPLIANT = True
+
         # GSP01 首营审核
         first_review_pc = [p for p in prechecks if p["category"] == "gsp_compliance" and "首营" in (p["check_name"] or "")]
-        gsp01_pass = sum(1 for p in first_review_pc if p["status"] == "PASSED")
-        gsp01_rate = safe_div(gsp01_pass, max(1, len(first_review_pc)))
+        if first_review_pc:
+            gsp01_pass = sum(1 for p in first_review_pc if p["status"] == "PASSED")
+            gsp01_rate = safe_div(gsp01_pass, len(first_review_pc))
+            gsp01_compliant = gsp01_rate >= 0.95
+            gsp01_evidence = f"首营审核校验{len(first_review_pc)}次，通过率{format_percent(gsp01_rate)}"
+        else:
+            gsp01_rate = NO_RECORD_RATE
+            gsp01_compliant = NO_RECORD_COMPLIANT
+            gsp01_evidence = "首营审核校验无记录，按无数据项处理"
         results.append({
             **self.GSP_REQUIREMENTS[0],
-            "compliant": gsp01_rate >= 0.95,
+            "compliant": gsp01_compliant,
             "pass_rate": gsp01_rate,
-            "evidence": f"首营审核校验{len(first_review_pc)}次，通过率{format_percent(gsp01_rate)}",
+            "evidence": gsp01_evidence,
         })
 
         # GSP02 效期管理
         expiry_pc = [p for p in prechecks if p["category"] == "batch_expiry" and "拦截" in (p["check_name"] or "")]
-        gsp02_pass = sum(1 for p in expiry_pc if p["status"] == "PASSED")
-        gsp02_rate = safe_div(gsp02_pass, max(1, len(expiry_pc)))
         exp_rb = [rb for rb in rollbacks if rb["trigger_metric"] in ("效期错误率", "过期药品误出库")]
+        if expiry_pc or exp_rb:
+            gsp02_pass = sum(1 for p in expiry_pc if p["status"] == "PASSED") if expiry_pc else 1
+            gsp02_rate = safe_div(gsp02_pass, max(1, len(expiry_pc)))
+            gsp02_compliant = gsp02_rate >= 0.98 and len(exp_rb) == 0
+            gsp02_evidence = f"效期拦截校验通过率{format_percent(gsp02_rate)}，因效期问题回滚{len(exp_rb)}次"
+        else:
+            gsp02_rate = NO_RECORD_RATE
+            gsp02_compliant = NO_RECORD_COMPLIANT
+            gsp02_evidence = "效期管理校验无记录，按无数据项处理"
         results.append({
             **self.GSP_REQUIREMENTS[1],
-            "compliant": gsp02_rate >= 0.98 and len(exp_rb) == 0,
+            "compliant": gsp02_compliant,
             "pass_rate": gsp02_rate,
-            "evidence": f"效期拦截校验通过率{format_percent(gsp02_rate)}，因效期问题回滚{len(exp_rb)}次",
+            "evidence": gsp02_evidence,
         })
 
         # GSP03 出入库复核
         doc_pc = [p for p in prechecks if p["category"] == "gsp_compliance" and "单据完整性" in (p["check_name"] or "")]
-        gsp03_pass = sum(1 for p in doc_pc if p["status"] == "PASSED")
-        gsp03_rate = safe_div(gsp03_pass, max(1, len(doc_pc)))
         gsp_rb = [rb for rb in rollbacks if "GSP" in (rb["trigger_metric"] or "") or "单据" in (rb["trigger_reason"] or "")]
+        if doc_pc or gsp_rb:
+            gsp03_pass = sum(1 for p in doc_pc if p["status"] == "PASSED") if doc_pc else 1
+            gsp03_rate = safe_div(gsp03_pass, max(1, len(doc_pc)))
+            gsp03_compliant = gsp03_rate >= 0.95 and safe_div(len(gsp_rb), total_r) < 0.02
+            gsp03_evidence = f"GSP单据完整性校验通过率{format_percent(gsp03_rate)}，GSP相关回滚{len(gsp_rb)}次"
+        else:
+            gsp03_rate = NO_RECORD_RATE
+            gsp03_compliant = NO_RECORD_COMPLIANT
+            gsp03_evidence = "出入库复核校验无记录，按无数据项处理"
         results.append({
             **self.GSP_REQUIREMENTS[2],
-            "compliant": gsp03_rate >= 0.95 and safe_div(len(gsp_rb), total_r) < 0.02,
+            "compliant": gsp03_compliant,
             "pass_rate": gsp03_rate,
-            "evidence": f"GSP单据完整性校验通过率{format_percent(gsp03_rate)}，GSP相关回滚{len(gsp_rb)}次",
+            "evidence": gsp03_evidence,
         })
 
         # GSP04 质量追溯
         trace_actions = [a for a in audit_logs if "TRACE" in a["action"] or "CANARY" in a["action"] or "ROLLBACK" in a["action"]]
+        if trace_actions:
+            gsp04_rate = 1.0
+            gsp04_compliant = True
+        elif has_data:
+            gsp04_rate = 0.5
+            gsp04_compliant = False
+        else:
+            gsp04_rate = NO_RECORD_RATE
+            gsp04_compliant = NO_RECORD_COMPLIANT
         results.append({
             **self.GSP_REQUIREMENTS[3],
-            "compliant": has_data and len(trace_actions) > 0,
-            "pass_rate": 1.0 if trace_actions else (0.5 if has_data else 0.0),
+            "compliant": gsp04_compliant,
+            "pass_rate": gsp04_rate,
             "evidence": f"审计日志中追溯相关动作{len(trace_actions)}条，发布/回滚流程全链路留痕",
         })
 
         # GSP05 不合格品
         unq_pc = [p for p in prechecks if "不合格" in (p["check_name"] or "")]
+        if unq_pc:
+            unq_pass = sum(1 for p in unq_pc if p["status"] == "PASSED")
+            unq_rate = safe_div(unq_pass, len(unq_pc))
+            unq_compliant = unq_rate >= 0.9
+            unq_evidence = f"不合格品校验项{len(unq_pc)}个，通过率{format_percent(unq_rate)}"
+        else:
+            unq_rate = NO_RECORD_RATE
+            unq_compliant = NO_RECORD_COMPLIANT
+            unq_evidence = "不合格品校验无记录，按无数据项处理"
         results.append({
             **self.GSP_REQUIREMENTS[4],
-            "compliant": True,
-            "pass_rate": 0.95,
-            "evidence": f"不合格品校验项{len(unq_pc)}个，暂未发现流程断点",
+            "compliant": unq_compliant,
+            "pass_rate": unq_rate,
+            "evidence": unq_evidence,
         })
 
         # FIN01 批次成本
         cost_pc = [p for p in prechecks if p["category"] == "finance_integration" and "批次成本" in (p["check_name"] or "")]
-        fin01_pass = sum(1 for p in cost_pc if p["status"] == "PASSED")
-        fin01_rate = safe_div(fin01_pass, max(1, len(cost_pc)))
+        if cost_pc:
+            fin01_pass = sum(1 for p in cost_pc if p["status"] == "PASSED")
+            fin01_rate = safe_div(fin01_pass, len(cost_pc))
+            fin01_compliant = fin01_rate >= 0.95
+            fin01_evidence = f"批次成本核算校验通过率{format_percent(fin01_rate)}"
+        else:
+            fin01_rate = NO_RECORD_RATE
+            fin01_compliant = NO_RECORD_COMPLIANT
+            fin01_evidence = "批次成本校验无记录，按无数据项处理"
         results.append({
             **self.FINANCE_REQUIREMENTS[0],
-            "compliant": fin01_rate >= 0.95,
+            "compliant": fin01_compliant,
             "pass_rate": fin01_rate,
-            "evidence": f"批次成本核算校验通过率{format_percent(fin01_rate)}",
+            "evidence": fin01_evidence,
         })
 
         # FIN02 应收应付
         ar_pc = [p for p in prechecks if "应收应付" in (p["check_name"] or "")]
-        fin02_pass = sum(1 for p in ar_pc if p["status"] in ("PASSED", "WARNING"))
-        fin02_rate = safe_div(fin02_pass, max(1, len(ar_pc)))
+        if ar_pc:
+            fin02_pass = sum(1 for p in ar_pc if p["status"] in ("PASSED", "WARNING"))
+            fin02_rate = safe_div(fin02_pass, len(ar_pc))
+            fin02_compliant = fin02_rate >= 0.9
+            fin02_evidence = f"应收应付对账校验通过率{format_percent(fin02_rate)}"
+        else:
+            fin02_rate = NO_RECORD_RATE
+            fin02_compliant = NO_RECORD_COMPLIANT
+            fin02_evidence = "应收应付校验无记录，按无数据项处理"
         results.append({
             **self.FINANCE_REQUIREMENTS[1],
-            "compliant": fin02_rate >= 0.9,
+            "compliant": fin02_compliant,
             "pass_rate": fin02_rate,
-            "evidence": f"应收应付对账校验通过率{format_percent(fin02_rate)}",
+            "evidence": fin02_evidence,
         })
 
         # FIN03 凭证推送
         finance_rb = [rb for rb in rollbacks if "财务" in (rb["trigger_metric"] or "") or "凭证" in (rb["trigger_reason"] or "")]
-        fin03_rate = max(0.0, 1.0 - safe_div(len(finance_rb), total_r))
+        if finance_rb or rollbacks:
+            fin03_rate = max(0.0, 1.0 - safe_div(len(finance_rb), max(1, len(rollbacks))))
+            fin03_compliant = fin03_rate >= 0.97
+            fin03_evidence = f"财务相关回滚{len(finance_rb)}次，占比{format_percent(safe_div(len(finance_rb), max(1, len(rollbacks))))}"
+        else:
+            fin03_rate = NO_RECORD_RATE
+            fin03_compliant = NO_RECORD_COMPLIANT
+            fin03_evidence = "凭证推送校验无回滚记录，按无数据项处理"
         results.append({
             **self.FINANCE_REQUIREMENTS[2],
-            "compliant": fin03_rate >= 0.97,
+            "compliant": fin03_compliant,
             "pass_rate": fin03_rate,
-            "evidence": f"财务相关回滚{len(finance_rb)}次，占比{format_percent(safe_div(len(finance_rb), total_r))}",
+            "evidence": fin03_evidence,
         })
 
         # IT01 数据隔离
-        isolation_actions = [a for a in audit_logs if "approval" in (a["action"] or "").lower()]
         approval_roles = set()
         for a in approvals:
-            approval_roles.add(a["approver_role"])
+            if a["status"] == "APPROVED":
+                approval_roles.add(a["approver_role"])
+        isolation_actions = [a for a in audit_logs if "approval" in (a["action"] or "").lower()]
+        if approvals:
+            it01_rate = min(1.0, safe_div(len(approval_roles), 4))
+            it01_compliant = len(approval_roles) >= 3
+            it01_evidence = f"审批流程涉及{len(approval_roles)}个角色，审批动作{len(isolation_actions)}次"
+        else:
+            it01_rate = NO_RECORD_RATE
+            it01_compliant = NO_RECORD_COMPLIANT
+            it01_evidence = "审批记录无数据，按无数据项处理"
         results.append({
             **self.IT_REQUIREMENTS[0],
-            "compliant": len(approval_roles) >= 3,
-            "pass_rate": min(1.0, safe_div(len(approval_roles), 4)),
-            "evidence": f"审批流程涉及{len(approval_roles)}个角色，审批动作{len(isolation_actions)}次",
+            "compliant": it01_compliant,
+            "pass_rate": it01_rate,
+            "evidence": it01_evidence,
         })
 
         # IT02 变更审计
-        it02_rate = min(1.0, safe_div(len(audit_logs), max(1, total_r * 8)))
+        if audit_logs:
+            it02_rate = min(1.0, safe_div(len(audit_logs), max(1, total_r * 8)))
+            it02_compliant = len(audit_logs) >= total_r * 5
+            it02_evidence = f"共记录审计日志{len(audit_logs)}条，平均每次发布{safe_div(len(audit_logs), total_r, 0):.1f}条"
+        else:
+            it02_rate = NO_RECORD_RATE
+            it02_compliant = NO_RECORD_COMPLIANT
+            it02_evidence = "变更审计无记录，按无数据项处理"
         results.append({
             **self.IT_REQUIREMENTS[1],
-            "compliant": len(audit_logs) >= total_r * 5,
+            "compliant": it02_compliant,
             "pass_rate": it02_rate,
-            "evidence": f"共记录审计日志{len(audit_logs)}条，平均每次发布{safe_div(len(audit_logs), total_r, 0):.1f}条",
+            "evidence": it02_evidence,
         })
 
         # IT03 熔断机制
         circuit_rb = [rb for rb in rollbacks if rb["trigger_type"] == "circuit_breaker"]
-        avg_rb_time = 0
         if rollbacks:
             times = [rb["duration_seconds"] for rb in rollbacks if rb["duration_seconds"]]
             avg_rb_time = sum(times) / len(times) if times else 0
-        it03_rate = 1.0 if not rollbacks else min(1.0, safe_div(300, max(avg_rb_time, 1)))
+            it03_rate = min(1.0, safe_div(300, max(avg_rb_time, 1)))
+            it03_compliant = avg_rb_time < 300
+            it03_evidence = f"熔断自动回滚{len(circuit_rb)}次，平均回滚耗时{format_duration(avg_rb_time)}"
+        else:
+            it03_rate = NO_RECORD_RATE
+            it03_compliant = NO_RECORD_COMPLIANT
+            it03_evidence = "熔断回滚无记录，按无数据项处理"
         results.append({
             **self.IT_REQUIREMENTS[2],
-            "compliant": avg_rb_time < 300 or len(rollbacks) == 0,
-            "pass_rate": it03_rate if rollbacks else 1.0,
-            "evidence": f"熔断自动回滚{len(circuit_rb)}次，平均回滚耗时{format_duration(avg_rb_time)}",
+            "compliant": it03_compliant,
+            "pass_rate": it03_rate,
+            "evidence": it03_evidence,
         })
 
         return results
