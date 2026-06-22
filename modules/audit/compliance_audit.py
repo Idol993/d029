@@ -80,7 +80,6 @@ class ComplianceAuditor:
             ).all()
             rollbacks = db.query(RollbackRecord).filter(
                 RollbackRecord.started_at >= start, RollbackRecord.started_at <= end,
-                RollbackRecord.is_drill == False,
             ).all()
             approvals = db.query(ApprovalRecord).filter(
                 ApprovalRecord.created_at >= start, ApprovalRecord.created_at <= end
@@ -107,7 +106,8 @@ class ComplianceAuditor:
         audit_logs = data["audit_logs"]
 
         results = []
-        total_r = len(releases) or 1
+        total_r = max(len(releases), 1)
+        has_data = bool(releases or rollbacks or approvals or prechecks or audit_logs)
 
         # GSP01 首营审核
         first_review_pc = [p for p in prechecks if p.category == "gsp_compliance" and "首营" in p.check_name]
@@ -139,7 +139,7 @@ class ComplianceAuditor:
         gsp_rb = [rb for rb in rollbacks if "GSP" in (rb.trigger_metric or "") or "单据" in (rb.trigger_reason or "")]
         results.append({
             **self.GSP_REQUIREMENTS[2],
-            "compliant": gsp03_rate >= 0.95 and len(gsp_rb) / total_r < 0.02,
+            "compliant": gsp03_rate >= 0.95 and safe_div(len(gsp_rb), total_r) < 0.02,
             "pass_rate": gsp03_rate,
             "evidence": f"GSP单据完整性校验通过率{format_percent(gsp03_rate)}，GSP相关回滚{len(gsp_rb)}次",
         })
@@ -148,8 +148,8 @@ class ComplianceAuditor:
         trace_actions = [a for a in audit_logs if "TRACE" in a.action or "CANARY" in a.action or "ROLLBACK" in a.action]
         results.append({
             **self.GSP_REQUIREMENTS[3],
-            "compliant": len(trace_actions) > 0,
-            "pass_rate": 1.0 if trace_actions else 0.5,
+            "compliant": has_data and len(trace_actions) > 0,
+            "pass_rate": 1.0 if trace_actions else (0.5 if has_data else 0.0),
             "evidence": f"审计日志中追溯相关动作{len(trace_actions)}条，发布/回滚流程全链路留痕",
         })
 
@@ -186,11 +186,12 @@ class ComplianceAuditor:
 
         # FIN03 凭证推送
         finance_rb = [rb for rb in rollbacks if "财务" in (rb.trigger_metric or "") or "凭证" in (rb.trigger_reason or "")]
+        fin03_rate = max(0.0, 1.0 - safe_div(len(finance_rb), total_r))
         results.append({
             **self.FINANCE_REQUIREMENTS[2],
-            "compliant": len(finance_rb) / total_r < 0.03,
-            "pass_rate": max(0.0, 1.0 - len(finance_rb) / total_r),
-            "evidence": f"财务相关回滚{len(finance_rb)}次，占比{format_percent(len(finance_rb) / total_r)}",
+            "compliant": fin03_rate >= 0.97,
+            "pass_rate": fin03_rate,
+            "evidence": f"财务相关回滚{len(finance_rb)}次，占比{format_percent(safe_div(len(finance_rb), total_r))}",
         })
 
         # IT01 数据隔离
@@ -201,15 +202,16 @@ class ComplianceAuditor:
         results.append({
             **self.IT_REQUIREMENTS[0],
             "compliant": len(approval_roles) >= 3,
-            "pass_rate": min(1.0, len(approval_roles) / 4),
+            "pass_rate": min(1.0, safe_div(len(approval_roles), 4)),
             "evidence": f"审批流程涉及{len(approval_roles)}个角色，审批动作{len(isolation_actions)}次",
         })
 
         # IT02 变更审计
+        it02_rate = min(1.0, safe_div(len(audit_logs), max(1, total_r * 8)))
         results.append({
             **self.IT_REQUIREMENTS[1],
             "compliant": len(audit_logs) >= total_r * 5,
-            "pass_rate": min(1.0, len(audit_logs) / max(1, total_r * 8)),
+            "pass_rate": it02_rate,
             "evidence": f"共记录审计日志{len(audit_logs)}条，平均每次发布{safe_div(len(audit_logs), total_r, 0):.1f}条",
         })
 
@@ -219,10 +221,11 @@ class ComplianceAuditor:
         if rollbacks:
             times = [rb.duration_seconds for rb in rollbacks if rb.duration_seconds]
             avg_rb_time = sum(times) / len(times) if times else 0
+        it03_rate = min(1.0, safe_div(300, max(avg_rb_time, 1)))
         results.append({
             **self.IT_REQUIREMENTS[2],
             "compliant": avg_rb_time < 300 or len(rollbacks) == 0,
-            "pass_rate": min(1.0, 300 / max(avg_rb_time, 1)),
+            "pass_rate": it03_rate if rollbacks else 1.0,
             "evidence": f"熔断自动回滚{len(circuit_rb)}次，平均回滚耗时{format_duration(avg_rb_time)}",
         })
 

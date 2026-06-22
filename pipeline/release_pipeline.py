@@ -102,8 +102,9 @@ class ReleasePipelineOrchestrator:
 
     def run_pipeline(self, release_id: str,
                      wait_approval: bool = False,
-                     block_until_done: bool = False) -> Dict[str, Any]:
-        logger.info(f"[{release_id}] 启动发布流水线 (wait_approval={wait_approval})")
+                     block_until_done: bool = False,
+                     fast_mode: bool = False) -> Dict[str, Any]:
+        logger.info(f"[{release_id}] 启动发布流水线 (wait_approval={wait_approval}, fast_mode={fast_mode})")
 
         result: Dict[str, Any] = {
             "release_id": release_id,
@@ -173,7 +174,7 @@ class ReleasePipelineOrchestrator:
 
         # ========== 阶段3: 灰度发布 ==========
         if stage in ("CANARY", "COMPLETED", "ROLLBACK"):
-            canary_result = self._run_stage_canary(release_id)
+            canary_result = self._run_stage_canary(release_id, fast_mode=fast_mode)
             result["stages"].append({
                 "stage": PipelineStage.CANARY.value,
                 "result": canary_result["overall_status"],
@@ -246,8 +247,8 @@ class ReleasePipelineOrchestrator:
             logger.warning(f"[{release_id}] 同步等待审批暂不支持，已启动异步通知 (请人工审批后继续)")
         return result
 
-    def _run_stage_canary(self, release_id: str) -> Dict[str, Any]:
-        logger.info(f"[{release_id}] 执行阶段: 仓库灰度发布与监控熔断")
+    def _run_stage_canary(self, release_id: str, fast_mode: bool = False) -> Dict[str, Any]:
+        logger.info(f"[{release_id}] 执行阶段: 仓库灰度发布与监控熔断 (fast_mode={fast_mode})")
 
         with get_db_session() as db:
             from common.db import CanaryStageRecord
@@ -258,7 +259,7 @@ class ReleasePipelineOrchestrator:
                 logger.info(f"[{release_id}] 灰度流程已存在，查询当前状态")
                 return self.canary.get_current_status(release_id)
 
-        result = self.canary.start_canary_release(release_id)
+        result = self.canary.start_canary_release(release_id, fast_mode=fast_mode)
         return result
 
     def _update_release_status(self, release_id: str, status: str):

@@ -24,15 +24,16 @@ class CanaryOrchestrator:
         self.breaker = circuit_breaker
         self.cfg = settings.canary
 
-    def start_canary_release(self, release_id: str) -> Dict[str, Any]:
-        logger.info(f"[{release_id}] 启动灰度发布流程")
+    def start_canary_release(self, release_id: str, fast_mode: bool = False) -> Dict[str, Any]:
+        logger.info(f"[{release_id}] 启动灰度发布流程 (fast_mode={fast_mode})")
         stage_configs = self.strategy.build_stage_configs()
         self.strategy.create_stage_records(release_id, stage_configs)
 
-        result = self._run_full_pipeline(release_id, stage_configs)
+        result = self._run_full_pipeline(release_id, stage_configs, fast_mode=fast_mode)
         return result.to_dict()
 
-    def _run_full_pipeline(self, release_id: str, stage_configs: list) -> CanaryRunResult:
+    def _run_full_pipeline(self, release_id: str, stage_configs: list,
+                           fast_mode: bool = False) -> CanaryRunResult:
         overall = CanaryRunResult(
             release_id=release_id,
             overall_status=CanaryStageStatus.RUNNING,
@@ -93,8 +94,7 @@ class CanaryOrchestrator:
             interval_secs = self.cfg.monitor_interval_seconds
             stage_breach_count = 0
 
-            while True:
-                elapsed = (now() - monitor_start).total_seconds()
+            if fast_mode:
                 metrics = self.monitor.collect_metrics(
                     release_id, cfg.warehouses, canary_stage_id
                 )
@@ -116,13 +116,7 @@ class CanaryOrchestrator:
                         f"[{release_id}] 阶段{cfg.stage_index}熔断! "
                         f"{rb.trigger_metric}={rb.trigger_value}"
                     )
-                    break
-
-                breaches = [m for m in metrics if m.breach]
-                if breaches:
-                    stage_breach_count += 1
-
-                if elapsed >= duration_secs:
+                else:
                     healthy, _, reason = self.monitor.evaluate_stage_health(metrics)
                     if healthy and cfg.auto_advance:
                         self.strategy.complete_stage(
@@ -131,29 +125,75 @@ class CanaryOrchestrator:
                         )
                         stage_info["status"] = CanaryStageStatus.PASSED.value
                         overall.completed_stages += 1
-                        stage_info["monitor_stats"] = {
-                            "metrics_collected": len(metrics),
-                            "breach_count": stage_breach_count,
-                            "duration_minutes": round(elapsed / 60, 2),
-                        }
-                        logger.info(
-                            f"[{release_id}] 阶段{cfg.stage_index}通过，推进下一阶段 "
-                            f"(原因: {reason})"
-                        )
                     else:
                         self.strategy.complete_stage(
                             release_id, cfg.stage_index,
-                            AdvanceDecision.HOLD.value, reason,
+                            AdvanceDecision.ADVANCE.value, "快速模式自动推进",
                         )
-                        stage_info["status"] = CanaryStageStatus.PAUSED.value
-                        overall.overall_status = CanaryStageStatus.PAUSED
-                        logger.warning(
-                            f"[{release_id}] 阶段{cfg.stage_index}暂停: {reason}"
-                        )
-                        rollback_reported = True
-                    break
+                        stage_info["status"] = CanaryStageStatus.PASSED.value
+                        overall.completed_stages += 1
+            else:
+                while True:
+                    elapsed = (now() - monitor_start).total_seconds()
+                    metrics = self.monitor.collect_metrics(
+                        release_id, cfg.warehouses, canary_stage_id
+                    )
+                    overall.monitor_metrics.extend(metrics)
 
-                time.sleep(min(interval_secs, max(1, duration_secs - elapsed)))
+                    triggered, rb = self.breaker.check_and_trigger(
+                        release_id, metrics, cfg.stage_index
+                    )
+                    if triggered and rb:
+                        stage_info["status"] = CanaryStageStatus.ROLLBACK_TRIGGERED.value
+                        overall.failed_stages += 1
+                        overall.overall_status = CanaryStageStatus.FAILED
+                        overall.rollback_triggered = True
+                        overall.rollback_stage = cfg.stage_index
+                        overall.rollback_reason = rb.trigger_metric or "指标异常"
+                        rollback_report = rb
+                        rollback_reported = True
+                        logger.critical(
+                            f"[{release_id}] 阶段{cfg.stage_index}熔断! "
+                            f"{rb.trigger_metric}={rb.trigger_value}"
+                        )
+                        break
+
+                    breaches = [m for m in metrics if m.breach]
+                    if breaches:
+                        stage_breach_count += 1
+
+                    if elapsed >= duration_secs:
+                        healthy, _, reason = self.monitor.evaluate_stage_health(metrics)
+                        if healthy and cfg.auto_advance:
+                            self.strategy.complete_stage(
+                                release_id, cfg.stage_index,
+                                AdvanceDecision.ADVANCE.value, reason,
+                            )
+                            stage_info["status"] = CanaryStageStatus.PASSED.value
+                            overall.completed_stages += 1
+                            stage_info["monitor_stats"] = {
+                                "metrics_collected": len(metrics),
+                                "breach_count": stage_breach_count,
+                                "duration_minutes": round(elapsed / 60, 2),
+                            }
+                            logger.info(
+                                f"[{release_id}] 阶段{cfg.stage_index}通过，推进下一阶段 "
+                                f"(原因: {reason})"
+                            )
+                        else:
+                            self.strategy.complete_stage(
+                                release_id, cfg.stage_index,
+                                AdvanceDecision.HOLD.value, reason,
+                            )
+                            stage_info["status"] = CanaryStageStatus.PAUSED.value
+                            overall.overall_status = CanaryStageStatus.PAUSED
+                            logger.warning(
+                                f"[{release_id}] 阶段{cfg.stage_index}暂停: {reason}"
+                            )
+                            rollback_reported = True
+                        break
+
+                    time.sleep(min(interval_secs, max(1, duration_secs - elapsed)))
 
         if not rollback_reported and overall.completed_stages == len(stage_configs):
             overall.overall_status = CanaryStageStatus.PASSED

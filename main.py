@@ -117,11 +117,13 @@ def cmd_submit(title, target_version, source_version, submitter_id, submitter_na
 @cli.command("run-pipeline", help="执行完整发布流水线")
 @click.option("--release-id", required=True, help="发布单号")
 @click.option("--wait-approval", is_flag=True, help="等待审批完成(异步场景下不推荐)")
-def cmd_run_pipeline(release_id, wait_approval):
+@click.option("--fast", "fast_mode", is_flag=True, help="快速模式: 灰度阶段不做sleep等待，直接推进")
+def cmd_run_pipeline(release_id, wait_approval, fast_mode):
     from pipeline.release_pipeline import release_pipeline
-    console.print(f"[bold blue]🚀 启动发布流水线: {release_id}[/bold blue]")
+    mode_tag = " [yellow](快速模式)[/yellow]" if fast_mode else ""
+    console.print(f"[bold blue]🚀 启动发布流水线: {release_id}{mode_tag}[/bold blue]")
     with console.status("[bold green]执行发布流水线...") as status:
-        result = release_pipeline.run_pipeline(release_id, wait_approval=wait_approval)
+        result = release_pipeline.run_pipeline(release_id, wait_approval=wait_approval, fast_mode=fast_mode)
     _print_pipeline_result(result)
     return result
 

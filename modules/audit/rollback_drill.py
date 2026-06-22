@@ -117,7 +117,7 @@ class RollbackDrillEngine:
     def execute_drill(self, drill_id: Optional[str] = None,
                       scenario_id: Optional[str] = None,
                       operator: Optional[str] = None,
-                      use_existing_release: bool = True) -> Dict[str, Any]:
+                      use_existing_release: bool = False) -> Dict[str, Any]:
         started_at = now()
 
         if drill_id:
@@ -295,7 +295,7 @@ class RollbackDrillEngine:
                 release_type="regular",
                 target_version=f"v{random.randint(2, 5)}.{random.randint(0, 9)}.{random.randint(0, 20)}",
                 source_version=f"v{random.randint(1, 4)}.{random.randint(0, 9)}.{random.randint(0, 20)}",
-                change_summary=f"回滚演练{d}_{scenario['description']}",
+                change_summary=f"回滚演练_{scenario['id']}_{scenario['name']}",
                 submitter_id="drill-engine",
                 submitter_name="回滚演练引擎",
                 status="FULL_RELEASE",
