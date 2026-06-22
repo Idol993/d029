@@ -14,6 +14,15 @@ from config.settings import settings
 logger = get_logger("audit.compliance")
 
 
+def safe_div(a: float, b: float, default: float = 0.0) -> float:
+    try:
+        if b == 0:
+            return default
+        return a / b
+    except (TypeError, ZeroDivisionError):
+        return default
+
+
 class ComplianceAuditor:
     GSP_REQUIREMENTS = [
         {"id": "GSP01", "name": "首营审核", "desc": "所有首营企业/品种均完成审批后方可开展业务"},

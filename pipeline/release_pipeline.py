@@ -112,79 +112,135 @@ class ReleasePipelineOrchestrator:
             "started_at": now().isoformat(),
         }
 
-        precheck_summary = self._run_stage_precheck(release_id)
-        result["stages"].append({
-            "stage": PipelineStage.PRE_CHECK.value,
-            "result": precheck_summary["overall_status"],
-            "details": {
-                "passed": precheck_summary["passed"],
-                "total": precheck_summary["total_checks"],
-                "failed": precheck_summary["failed"],
-            },
-        })
+        with get_db_session() as db:
+            release = db.query(ReleaseRequest).filter(ReleaseRequest.id == release_id).first()
+            if not release:
+                raise ValueError(f"发布申请不存在: {release_id}")
+            current_status = release.status
 
-        if precheck_summary["is_blocking"] or precheck_summary["overall_status"] == "FAILED":
-            logger.warning(f"[{release_id}] 前置校验不通过，流水线终止")
-            result["final_status"] = "PRE_CHECK_FAILED"
-            self._update_release_status(release_id, "PRE_CHECK_FAILED")
-            self._notify_pipeline_result(release_id, "前置校验失败", precheck_summary)
-            return result
+        stage = self._determine_current_stage(current_status)
+        logger.info(f"[{release_id}] 当前状态={current_status}, 从阶段 {stage} 继续执行")
 
-        approval_result = self._run_stage_approval(release_id, wait_approval)
-        result["stages"].append({
-            "stage": PipelineStage.APPROVAL.value,
-            "result": approval_result["overall_status"],
-            "details": {
-                "approved": approval_result["approved_count"],
-                "total": approval_result["total_stages"],
-            },
-        })
+        # ========== 阶段1: 前置校验 ==========
+        if stage in ("SUBMITTED", "PRE_CHECK"):
+            precheck_summary_dict = self._run_stage_precheck(release_id)
+            result["stages"].append({
+                "stage": PipelineStage.PRE_CHECK.value,
+                "result": precheck_summary_dict["overall_status"],
+                "details": {
+                    "passed": precheck_summary_dict["passed"],
+                    "total": precheck_summary_dict["total_checks"],
+                    "failed": precheck_summary_dict["failed"],
+                },
+            })
 
-        if approval_result["overall_status"] == "REJECTED":
-            logger.warning(f"[{release_id}] 审批被拒绝，流水线终止")
-            result["final_status"] = "APPROVAL_REJECTED"
-            self._update_release_status(release_id, "APPROVAL_REJECTED")
-            self._notify_pipeline_result(release_id, "审批被拒绝", approval_result)
-            return result
-        if approval_result["overall_status"] not in ("APPROVED", "IN_PROGRESS", "POST_APPROVED"):
-            if not wait_approval:
-                result["final_status"] = "WAITING_APPROVAL"
-                logger.info(f"[{release_id}] 等待审批中，异步挂起流水线")
+            if precheck_summary_dict["is_blocking"] or precheck_summary_dict["overall_status"] == "FAILED":
+                logger.warning(f"[{release_id}] 前置校验不通过，流水线终止")
+                result["final_status"] = "PRE_CHECK_FAILED"
+                self._update_release_status(release_id, "PRE_CHECK_FAILED")
+                self._notify_pipeline_result(release_id, "前置校验失败", precheck_summary_dict)
                 return result
 
-        canary_result = self._run_stage_canary(release_id)
-        result["stages"].append({
-            "stage": PipelineStage.CANARY.value,
-            "result": canary_result["overall_status"],
-            "details": {
-                "completed_stages": canary_result["completed_stages"],
-                "total_stages": canary_result["total_stages"],
-                "rollback_triggered": canary_result.get("rollback_triggered", False),
-            },
-        })
+            stage = "APPROVAL"
 
-        if canary_result.get("rollback_triggered"):
-            result["final_status"] = "ROLLBACK_COMPLETED"
-            self._update_release_status(release_id, "ROLLBACK_COMPLETED")
-        elif canary_result["overall_status"] == "PASSED":
-            result["final_status"] = "RELEASE_COMPLETED"
-            self._update_release_status(release_id, "RELEASE_COMPLETED")
-        else:
-            result["final_status"] = f"CANARY_{canary_result['overall_status']}"
+        # ========== 阶段2: 审批流程 ==========
+        if stage == "APPROVAL":
+            approval_result = self._run_stage_approval(release_id, wait_approval)
+            result["stages"].append({
+                "stage": PipelineStage.APPROVAL.value,
+                "result": approval_result["overall_status"],
+                "details": {
+                    "approved": approval_result["approved_count"],
+                    "total": approval_result["total_stages"],
+                },
+            })
 
-        result["finished_at"] = now().isoformat()
-        self._notify_pipeline_result(release_id, result["final_status"], canary_result)
+            if approval_result["overall_status"] == "REJECTED":
+                logger.warning(f"[{release_id}] 审批被拒绝，流水线终止")
+                result["final_status"] = "APPROVAL_REJECTED"
+                self._update_release_status(release_id, "APPROVAL_REJECTED")
+                self._notify_pipeline_result(release_id, "审批被拒绝", approval_result)
+                return result
 
-        logger.info(f"[{release_id}] 流水线结束: {result['final_status']}")
+            if approval_result["overall_status"] not in ("APPROVED", "POST_APPROVED"):
+                result["final_status"] = "WAITING_APPROVAL"
+                logger.info(f"[{release_id}] 等待审批中 (status={approval_result['overall_status']}), "
+                            f"请人工审批后再次执行 run-pipeline 继续")
+                self._update_release_status(release_id, "APPROVAL_IN_PROGRESS")
+                return result
+
+            stage = "CANARY"
+
+        # ========== 阶段3: 灰度发布 ==========
+        if stage in ("CANARY", "COMPLETED", "ROLLBACK"):
+            canary_result = self._run_stage_canary(release_id)
+            result["stages"].append({
+                "stage": PipelineStage.CANARY.value,
+                "result": canary_result["overall_status"],
+                "details": {
+                    "completed_stages": canary_result["completed_stages"],
+                    "total_stages": canary_result["total_stages"],
+                    "rollback_triggered": canary_result.get("rollback_triggered", False),
+                },
+            })
+
+            if canary_result.get("rollback_triggered"):
+                result["final_status"] = "ROLLBACK_COMPLETED"
+                self._update_release_status(release_id, "ROLLBACK_COMPLETED")
+            elif canary_result["overall_status"] == "PASSED":
+                result["final_status"] = "RELEASE_COMPLETED"
+                self._update_release_status(release_id, "RELEASE_COMPLETED")
+            else:
+                result["final_status"] = f"CANARY_{canary_result['overall_status']}"
+
+            result["finished_at"] = now().isoformat()
+            self._notify_pipeline_result(release_id, result["final_status"], canary_result)
+
+            logger.info(f"[{release_id}] 流水线结束: {result['final_status']}")
+            return result
+
+        result["final_status"] = current_status
         return result
+
+    def _determine_current_stage(self, status: str) -> str:
+        if status in ("CREATED", "SUBMITTED"):
+            return "SUBMITTED"
+        if status in ("PRE_CHECK_RUNNING", "PRE_CHECK_PASSED", "PRE_CHECK_FAILED"):
+            return "PRE_CHECK" if status != "PRE_CHECK_FAILED" else "PRE_CHECK"
+        if status in ("APPROVAL_PENDING", "APPROVAL_IN_PROGRESS", "APPROVAL_PASSED",
+                      "APPROVAL_REJECTED", "WAITING_APPROVAL"):
+            return "APPROVAL"
+        if status in ("CANARY_RUNNING", "FULL_RELEASE", "CANARY_FAILED",
+                      "ROLLBACK_TRIGGERED", "ROLLBACK_COMPLETED"):
+            return "CANARY"
+        if status in ("RELEASE_COMPLETED",):
+            return "COMPLETED"
+        return "SUBMITTED"
 
     def _run_stage_precheck(self, release_id: str) -> Dict[str, Any]:
         logger.info(f"[{release_id}] 执行阶段: 发布前置校验")
+
+        with get_db_session() as db:
+            release = db.query(ReleaseRequest).filter(ReleaseRequest.id == release_id).first()
+            if release and release.pre_check_result and release.status == "PRE_CHECK_PASSED":
+                logger.info(f"[{release_id}] 前置校验已通过，直接复用历史结果")
+                return release.pre_check_result
+
         result = self.precheck.run(release_id)
-        return result
+        return result.to_dict()
 
     def _run_stage_approval(self, release_id: str, wait: bool) -> Dict[str, Any]:
         logger.info(f"[{release_id}] 执行阶段: 分级审批流程")
+
+        with get_db_session() as db:
+            from common.db import ApprovalRecord
+            existing = db.query(ApprovalRecord).filter(
+                ApprovalRecord.release_id == release_id
+            ).first()
+            if existing:
+                logger.info(f"[{release_id}] 审批流程已启动，直接查询当前状态")
+                return self.approval.get_status(release_id)
+
         result = self.approval.start_approval(release_id)
         if wait:
             logger.warning(f"[{release_id}] 同步等待审批暂不支持，已启动异步通知 (请人工审批后继续)")
@@ -192,6 +248,16 @@ class ReleasePipelineOrchestrator:
 
     def _run_stage_canary(self, release_id: str) -> Dict[str, Any]:
         logger.info(f"[{release_id}] 执行阶段: 仓库灰度发布与监控熔断")
+
+        with get_db_session() as db:
+            from common.db import CanaryStageRecord
+            existing = db.query(CanaryStageRecord).filter(
+                CanaryStageRecord.release_id == release_id
+            ).first()
+            if existing:
+                logger.info(f"[{release_id}] 灰度流程已存在，查询当前状态")
+                return self.canary.get_current_status(release_id)
+
         result = self.canary.start_canary_release(release_id)
         return result
 

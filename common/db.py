@@ -7,6 +7,7 @@ from datetime import datetime
 
 from config.settings import settings
 from common.logger import get_logger
+from common.utils import generate_id
 
 logger = get_logger("db")
 
@@ -232,7 +233,7 @@ class NotificationLog(Base):
         Index("idx_notif_rel", "related_id"),
     )
 
-    id = Column(String(64), primary_key=True)
+    id = Column(String(64), primary_key=True, default=lambda: generate_id("NL"))
     channel = Column(String(32), nullable=False)
     notification_type = Column(String(64), nullable=False)
     title = Column(String(512), nullable=False)
@@ -255,7 +256,7 @@ class AuditLog(Base):
         Index("idx_audit_user", "operator_id"),
     )
 
-    id = Column(BigInteger, autoincrement=True, primary_key=True)
+    id = Column(String(64), primary_key=True, default=lambda: generate_id("AL"))
     action = Column(String(128), nullable=False)
     entity_type = Column(String(64), nullable=True)
     entity_id = Column(String(64), nullable=True)

@@ -249,7 +249,7 @@ python main.py scheduler
 
 | 配置项 | 默认值 | 说明 |
 |-------|--------|------|
-| `DB_TYPE` | mysql | `sqlite` 零配置体验 |
+| `DB_TYPE` | sqlite | `sqlite` 零配置体验 / `mysql` / `postgresql` |
 | `MONITOR_INTERVAL_SECONDS` | 300 | 灰度期间指标采集间隔 (5分钟) |
 | `THRESHOLD_INVENTORY_DIFF_RATE` | 0.005 | WMS/ERP账实差异率阈值 (0.5%) |
 | `THRESHOLD_EXPIRY_ERROR_RATE` | 0.001 | 效期错误率阈值 (0.1%) |

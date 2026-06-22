@@ -17,9 +17,10 @@ class AuditOrchestrator:
         self.audit = compliance_auditor
 
     def run_drill(self, scenario_id: Optional[str] = None, operator: Optional[str] = None,
-                  drill_id: Optional[str] = None) -> Dict[str, Any]:
+                  drill_id: Optional[str] = None, use_existing_release: bool = False) -> Dict[str, Any]:
         return self.drill.execute_drill(
             drill_id=drill_id, scenario_id=scenario_id, operator=operator,
+            use_existing_release=use_existing_release,
         )
 
     def schedule_monthly_drill(self) -> Optional[str]:
